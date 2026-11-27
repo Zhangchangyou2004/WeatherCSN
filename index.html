@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>气象数据分析与可视化系统</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- 动态气象背景：固定铺满视口、位于所有内容之下、不拦截交互。
+       由 app.js 依据当前城市 weatherCode + 日出日落时间给 <body> 添加
+       is-day / is-night（昼夜互斥）+ sky-*（七类天气）+ is-precip（雨雪）类，
+       全部视觉由 style.css 分层绘制；星星由 app.js 生成（≤60 颗错峰闪烁）。
+       注意：#sky-bg 用 z-index:auto（不创建层叠上下文），天空整体凭
+       DOM 顺序垫在内容之下，不拦截任何交互。 -->
+  <div id="sky-bg" aria-hidden="true">
+    <div class="sky-grad"></div>
+    <div class="sky-stars"></div>
+    <div class="sky-sun"></div>
+    <div class="sky-moon"></div>
+    <div class="sky-clouds">
+      <i class="cloud c1"></i><i class="cloud c2"></i><i class="cloud c3"></i>
+      <i class="cloud c4"></i><i class="cloud c5"></i>
+    </div>
+    <div class="fog-layer f1"></div>
+    <div class="fog-layer f2"></div>
+    <div class="fog-layer f3"></div>
+    <div class="sky-precip p1"></div>
+    <div class="sky-precip p2"></div>
+    <div class="sky-flash"></div>
+    <div class="sky-scrim"></div>
+    <div class="sky-vignette"></div>
+  </div>
+
+  <!-- 顶部导航：左侧项目名 + 日期，中部多页 Tab（含气象事件），右侧城市选择 + 刷新 + 主题 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <span class="brand">气象数据分析与可视化系统</span>
+        <span class="topbar-date" id="topbarDate"></span>
+      </div>
+
+      <!-- 多页 Tab：实况 / 图表 / 指数 / 对比 / 气象事件。
+           五个 Tab 统一由 app.js switchTab 切换（PAGE_NAMES 含 events）。 -->
+      <nav class="app-tabs" id="appTabs" role="tablist" aria-label="视图切换">
+        <button type="button" class="app-tab active" id="tab-live" role="tab" aria-selected="true" aria-controls="page-live" data-page="live">实况</button>
+        <button type="button" class="app-tab" id="tab-chart" role="tab" aria-selected="false" aria-controls="page-chart" data-page="chart">图表</button>
+        <button type="button" class="app-tab" id="tab-index" role="tab" aria-selected="false" aria-controls="page-index" data-page="index">指数</button>
+        <button type="button" class="app-tab" id="tab-compare" role="tab" aria-selected="false" aria-controls="page-compare" data-page="compare">对比</button>
+        <button type="button" class="app-tab" id="tab-events" role="tab" aria-selected="false" aria-controls="page-events" data-page="events">气象事件</button>
+      </nav>
+
+      <div class="topbar-right">
+        <!-- 自定义城市下拉（毛玻璃触发器 + 滑出缩放菜单），选项由 JS 动态生成 -->
+        <div class="custom-select" id="citySelectWrap">
+          <div class="select-trigger" id="selectTrigger" role="combobox" tabindex="0"
+               aria-haspopup="listbox" aria-expanded="false" aria-label="选择城市">北京 <i class="arrow"></i></div>
+          <ul class="select-options" id="selectOptions" role="listbox" aria-label="城市列表"></ul>
+        </div>
+        <!-- 手动点击时向 Open-Meteo 实时抓取 100 城最新天气；打开页面 1 秒后还会自动静默刷新一次（首次进入仍读本地快照） -->
+        <button class="refresh-btn" id="refreshBtn" type="button" aria-label="重新加载数据">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+        </button>
+        <!-- 主题切换：JS 仅翻转 html[data-theme="dark"|"light"]，颜色渐变由
+             style.css 顶部全局 transition（0.8s）原生渲染，无遮罩/DOM 动画 -->
+        <button type="button" class="icon-btn" id="themeToggle" aria-label="切换日夜间主题">
+          <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="4.2" fill="#fbbf24"/>
+            <g stroke="#fbbf24" stroke-width="1.6" stroke-linecap="round">
+              <line x1="12" y1="2.2" x2="12" y2="4.6"/><line x1="12" y1="19.4" x2="12" y2="21.8"/>
+              <line x1="2.2" y1="12" x2="4.6" y2="12"/><line x1="19.4" y1="12" x2="21.8" y2="12"/>
+              <line x1="5.1" y1="5.1" x2="6.8" y2="6.8"/><line x1="17.2" y1="17.2" x2="18.9" y2="18.9"/>
+              <line x1="5.1" y1="18.9" x2="6.8" y2="17.2"/><line x1="17.2" y1="6.8" x2="18.9" y2="5.1"/>
+            </g>
+          </svg>
+          <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24">
+            <path d="M20.2 13.6A8.2 8.2 0 0 1 10.4 3.8a8.2 8.2 0 1 0 9.8 9.8Z" fill="#8a93a6"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="app">
+
+    <!-- Tab 1 · 实况：左右分栏。左 1/3 毛玻璃大卡片（hero-main + hero-side），
+         右 2/3 完全留白的「天空视窗」，底部横跨两列的弧形时间轴。
+         #page-live.active 本身即 grid 容器（见 style.css）。 -->
+    <section class="app-page active" id="page-live" role="tabpanel" aria-labelledby="tab-live">
+
+      <!-- 左侧毛玻璃面板：id="hero" 保留（app.js renderAll 的淡入动画钩子）。
+           底色随主题切换：深色 = 暗调黑玻璃，浅色 = 亮调白玻璃；
+           悬停时背景更实 + 内发光；全部文字无 text-shadow。 -->
+      <section class="hero-panel" id="hero" aria-label="当前城市实况">
+        <!-- 文字区：城市名/温度 + 体感/日出/日落（hero-main + hero-side） -->
+        <div class="hero-top">
+          <div class="hero-main">
+            <h1 class="hero-city" id="heroCity">—</h1>
+            <div class="hero-temp">
+              <span id="heroTemp">—</span><span class="deg" id="heroDeg">°</span>
+            </div>
+            <!-- 动态大天气图标：absolute 悬浮在 hero-main 右上角，
+                 不再独占面板底部一行；z-index:1 纯装饰、不拦截鼠标，
+                 SVG 由 app.js 按当前城市 WMO 代码从 ICONS 注入（只带
+                 viewBox 与 fill/stroke，无内联 width）；尺寸由 CSS
+                 #heroBigIcon 锁死 140px（窄屏 80px），温度字号由
+                 fitHeroTemp 自适应，保证大图标绝不盖住温度大字 -->
+            <div class="hero-weather-icon" id="heroBigIcon" aria-hidden="true"></div>
+            <div class="hero-summary">
+              <span class="hero-weather" id="heroWeather">—</span>
+              <span class="hero-hilo" id="heroHiLo"></span>
+            </div>
+          </div>
+          <div class="hero-side">
+            <div class="hero-metric">
+              <span class="hero-metric-label">体感</span>
+              <span class="hero-metric-value" id="heroFeels">—</span>
+            </div>
+            <div class="hero-metric">
+              <span class="hero-metric-label">日出</span>
+              <span class="hero-metric-value" id="heroSunrise">—</span>
+            </div>
+            <div class="hero-metric">
+              <span class="hero-metric-label">日落</span>
+              <span class="hero-metric-value" id="heroSunset">—</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右侧 2/3：天空视窗，刻意不放任何内容，让动态天幕直接透出来 -->
+      <div class="sky-viewport" aria-hidden="true"></div>
+
+      <!-- 弧形时间轴：横跨左右两列。SVG 微凸贝塞尔弧线（2px 半透明），
+           #arcIcon 由 app.js updateArc 按本地时刻 00:00→24:00 全天进度
+           沿弧线定位（CSS 画太阳/月亮/云）；进度描边 stroke-dasharray 同步；
+           两端玻璃芯片标注 凌晨 00:00 / 午夜 24:00。 -->
+      <div class="arc-timeline" id="arcTimeline">
+        <svg class="arc-svg" viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="arcGrad" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" class="arc-stop-a"></stop>
+              <stop offset="1" class="arc-stop-b"></stop>
+            </linearGradient>
+          </defs>
+          <line class="arc-horizon" x1="0" y1="150" x2="1000" y2="150"></line>
+          <path id="arcPath" class="arc-base" d="M 30 150 Q 500 16 970 150"></path>
+          <path id="arcProgress" class="arc-progress" d="M 30 150 Q 500 16 970 150"></path>
+          <circle class="arc-dot" cx="30" cy="150" r="3.5"></circle>
+          <circle class="arc-dot" cx="970" cy="150" r="3.5"></circle>
+        </svg>
+        <div class="arc-now">
+          <span id="arcNowTime">—</span><span class="arc-now-sep">·</span><span id="arcNowPhase">—</span>
+        </div>
+        <div id="arcIcon" class="arc-icon" aria-hidden="true"></div>
+        <div class="arc-chip arc-start">
+          <span class="arc-chip-label" id="arcStartLabel">凌晨</span>
+          <span class="arc-chip-time" id="arcStartTime">00:00</span>
+        </div>
+        <div class="arc-chip arc-end">
+          <span class="arc-chip-label" id="arcEndLabel">午夜</span>
+          <span class="arc-chip-time" id="arcEndTime">24:00</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2 · 图表：逐小时 / 7 天预报 / 趋势折线 -->
+    <section class="app-page" id="page-chart" role="tabpanel" aria-labelledby="tab-chart">
+      <div class="page-body">
+        <div class="layout">
+          <div class="layout-main">
+
+            <!-- 逐小时预报：9 个指标标签页手动切换 + 横向滚动 + 左右箭头 -->
+            <article class="card card-hourly" id="cardHourly" data-reveal>
+              <header class="card-head">
+                <h2>逐小时预报</h2>
+                <div class="carousel-ctrl">
+                  <button type="button" class="carousel-btn" id="hourlyPrev" aria-label="上一段">‹</button>
+                  <button type="button" class="carousel-btn" id="hourlyNext" aria-label="下一段">›</button>
+                </div>
+              </header>
+              <div class="hourly-tabs" id="hourlyTabs"></div>
+              <div class="hourly-track" id="hourlyTrack"></div>
+            </article>
+
+            <!-- 7 天预报 -->
+            <article class="card card-daily" data-reveal>
+              <header class="card-head"><h2>7 天预报</h2></header>
+              <div class="daily-list" id="dailyList"></div>
+            </article>
+
+            <!-- 趋势折线 -->
+            <article class="card card-trend" data-reveal>
+              <header class="card-head"><h2>24 小时温度趋势</h2></header>
+              <div class="trend-wrap" id="trendWrap"></div>
+            </article>
+
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3 · 指数：AQI / UV / 关键指标 / 生活指数。
+         顶部 3 个并排对比下拉（首项「无（不展示）」），最多同时对比 3 城，
+         与左侧当前城市同屏最多 4 城；外层 .index-cols 为 Flex 弹性布局，
+         app.js 按同屏城市总数加 cols-1/2/3/4（1 城居中 60%、2 城各 50%、
+         3 城各 33%、4 城各 25%，隐藏列不占位，绝不换行也不留右侧空白）。
+         四个渲染容器互不干扰：当前城市为无后缀 ID，三个对比城分别
+         带 -compare1/-compare2/-compare3 后缀，全部由 app.js 驱动。 -->
+    <section class="app-page" id="page-index" role="tabpanel" aria-labelledby="tab-index">
+      <div class="page-body">
+        <div class="layout">
+          <div class="compare-selector">
+            <span>对比城市：</span>
+            <select id="compareCity1" class="compare-city-select" aria-label="对比城市 1">
+              <option value="">无（不展示）</option>
+            </select>
+            <select id="compareCity2" class="compare-city-select" aria-label="对比城市 2">
+              <option value="">无（不展示）</option>
+            </select>
+            <select id="compareCity3" class="compare-city-select" aria-label="对比城市 3">
+              <option value="">无（不展示）</option>
+            </select>
+            <span class="compare-hint" id="compareHint" role="status" aria-live="polite"></span>
+          </div>
+
+          <div class="index-cols cols-1">
+
+            <!-- 左列：当前城市（渲染容器为无后缀 ID）；
+             列顶标题由 app.js 写入实际城市名 -->
+            <div class="index-col" id="indexCurrentCards">
+              <h2 class="compare-city-title" id="titleCurrent">当前城市</h2>
+
+              <!-- AQI 圆环 -->
+              <article class="card card-ring" data-reveal>
+                <header class="card-head"><h2>空气质量 · US AQI</h2></header>
+                <div class="ring-body" id="aqiBody"></div>
+              </article>
+
+              <!-- 紫外线圆环 -->
+              <article class="card card-ring" data-reveal>
+                <header class="card-head"><h2>紫外线指数</h2></header>
+                <div class="ring-body" id="uvBody"></div>
+              </article>
+
+              <!-- 指标矩阵 -->
+              <article class="card card-metrics" data-reveal>
+                <header class="card-head"><h2>关键指标</h2></header>
+                <div class="metrics-grid" id="metricsGrid"></div>
+              </article>
+
+              <!-- 生活指数：6 条穿衣/出行/洗车/运动/防晒/晾晒建议（由数据规则引擎生成） -->
+              <article class="card card-pollen" data-reveal>
+                <header class="card-head"><h2>生活指数</h2></header>
+                <div class="pollen-grid" id="tipsGrid"></div>
+              </article>
+
+            </div>
+
+            <!-- 对比城市 ×3（默认隐藏；选择后由 app.js 渲染显示，
+                 渲染容器 ID 与左列一一对应加 -compareN 后缀，
+                 与当前城市节点完全隔离、互不干扰；
+                 列顶标题同样由 app.js 写入所选城市名） -->
+            <div class="index-col" id="indexCompare1" style="display: none;" aria-hidden="true">
+              <h2 class="compare-city-title" id="titleCompare1">对比城市 1</h2>
+              <article class="card card-ring" data-reveal>
+                <header class="card-head"><h2>空气质量 · US AQI</h2></header>
+                <div class="ring-body" id="aqiBody-compare1"></div>
+              </article>
+              <article class="card card-ring" data-reveal>
+                <header class="card-head"><h2>紫外线指数</h2></header>
+                <div class="ring-body" id="uvBody-compare1"></div>
+              </article>
+              <article class="card card-metrics" data-reveal>
+                <header class="card-head"><h2>关键指标</h2></header>
+                <div class="metrics-grid" id="metricsGrid-compare1"></div>
+              </article>
+              <article class="card card-pollen" data-reveal>
+                <header class="card-head"><h2>生活指数</h2></header>
+                <div class="pollen-grid" id="tipsGrid-compare1"></div>
+              </article>
+            </div>
+
+            <div class="index-col" id="indexCompare2" style="display: none;" aria-hidden="true">
+              <h2 class="compare-city-title" id="titleCompare2">对比城市 2</h2>
+              <article class="card card-ring" data-reveal>
+                <header class="card-head"><h2>空气质量 · US AQI</h2></header>
+                <div class="ring-body" id="aqiBody-compare2"></div>
+              </article>
+              <article class="card card-ring" data-reveal>
+                <header class="card-head"><h2>紫外线指数</h2></header>
+                <div class="ring-body" id="uvBody-compare2"></div>
+              </article>
+              <article class="card card-metrics" data-reveal>
+                <header class="card-head"><h2>关键指标</h2></header>
+                <div class="metrics-grid" id="metricsGrid-compare2"></div>
+              </article>
+              <article class="card card-pollen" data-reveal>
+                <header class="card-head"><h2>生活指数</h2></header>
+                <div class="pollen-grid" id="tipsGrid-compare2"></div>
+              </article>
+            </div>
+
+            <div class="index-col" id="indexCompare3" style="display: none;" aria-hidden="true">
+              <h2 class="compare-city-title" id="titleCompare3">对比城市 3</h2>
+              <article class="card card-ring" data-reveal>
+                <header class="card-head"><h2>空气质量 · US AQI</h2></header>
+                <div class="ring-body" id="aqiBody-compare3"></div>
+              </article>
+              <article class="card card-ring" data-reveal>
+                <header class="card-head"><h2>紫外线指数</h2></header>
+                <div class="ring-body" id="uvBody-compare3"></div>
+              </article>
+              <article class="card card-metrics" data-reveal>
+                <header class="card-head"><h2>关键指标</h2></header>
+                <div class="metrics-grid" id="metricsGrid-compare3"></div>
+              </article>
+              <article class="card card-pollen" data-reveal>
+                <header class="card-head"><h2>生活指数</h2></header>
+                <div class="pollen-grid" id="tipsGrid-compare3"></div>
+              </article>
+            </div>
+
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4 · 对比：全宽城市列表（最大 1200px 居中），100 城默认全部展示。
+         折叠逻辑已彻底移除（按钮与折叠类均已删除）。
+         行点击 / Enter → app.js 选中该城并跳转「图表」页。 -->
+    <section class="app-page" id="page-compare" role="tabpanel" aria-labelledby="tab-compare">
+      <div class="page-body">
+        <div class="layout layout-compare">
+          <article class="card card-compare" id="cardCompare" data-reveal>
+            <header class="card-head"><h2>城市对比 · 今日温度区间</h2></header>
+            <div class="compare-list" id="compareList"></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 5 · 气象事件：新闻流卡片列表。数据来自 data.js 的
+         window.WEATHER_EVENTS（fetch_weather.py 按各城 weather_code /
+         风速 / 气温规则生成，每城 1-2 条），由 app.js renderEvents
+         按「当前城市置顶」排序渲染（danger 红 / warning 黄 / info 蓝），
+         顶部分类芯片实时过滤，点击非当前城市的卡片即切换该城。 -->
+    <section class="app-page" id="page-events" role="tabpanel" aria-labelledby="tab-events">
+      <div class="page-body">
+        <div class="layout layout-events">
+
+          <article class="card events-head" data-reveal>
+            <header class="card-head">
+              <h2>气象事件</h2>
+              <span class="events-count" id="eventsCount" aria-live="polite"></span>
+            </header>
+            <p class="events-sub" id="eventsSub">基于各城市实况自动生成的气象事件流（课程演示 · 非实时预警）</p>
+            <div class="events-filters" id="eventsFilters" role="group" aria-label="事件分类筛选">
+              <button type="button" class="events-filter active" data-filter="all" aria-pressed="true">全部<span class="ef-count" data-count="all"></span></button>
+              <button type="button" class="events-filter" data-filter="snow" aria-pressed="false">降雪<span class="ef-count" data-count="snow"></span></button>
+              <button type="button" class="events-filter" data-filter="rain" aria-pressed="false">降雨<span class="ef-count" data-count="rain"></span></button>
+              <button type="button" class="events-filter" data-filter="wind" aria-pressed="false">大风<span class="ef-count" data-count="wind"></span></button>
+              <button type="button" class="events-filter" data-filter="temp" aria-pressed="false">气温<span class="ef-count" data-count="temp"></span></button>
+              <button type="button" class="events-filter" data-filter="sun" aria-pressed="false">晴好<span class="ef-count" data-count="sun"></span></button>
+            </div>
+          </article>
+
+          <div class="events-list" id="eventsList"></div>
+
+          <!-- Footer 只挂在事件页底部（事件列表下方）：数据来源 + 时效，
+               其它页面底部保持干净；样式见 style.css .footer -->
+          <footer class="footer">
+            <span class="footer-source">Data: Open-Meteo · 非商业课程演示</span>
+            <span class="footer-meta" id="footerMeta"></span>
+          </footer>
+
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- 数据快照（fetch_weather.py 生成，含 WEATHER_DATA / WEATHER_EVENTS /
+       WEATHER_META）→ 渲染逻辑；点刷新按钮才会向 Open-Meteo 发实时请求 -->
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
